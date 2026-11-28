@@ -46,6 +46,8 @@ models:
     q_values: [0, 1, 2, 3]
     trend: c                 # constant included in every candidate order
     selection: aic           # selected on data before the test year only
+    fit_scale: 100           # fit on percent returns (better-conditioned likelihood); forecasts converted back
+    maxiter: 500             # statsmodels default (50) stops some fits before convergence
 
   lstm:
     num_layers: 2

@@ -46,6 +46,8 @@ models:
     q_values: [0, 1]
     trend: c
     selection: aic
+    fit_scale: 100
+    maxiter: 500
 
   lstm:
     num_layers: 2

@@ -45,6 +45,7 @@ def test_main_config_matches_predeclared_design():
     arima = cfg["models"]["arima"]
     assert arima["d"] == 0
     assert arima["p_values"] == arima["q_values"] == [0, 1, 2, 3]
+    assert (arima["trend"], arima["fit_scale"], arima["maxiter"]) == ("c", 100, 500)
     assert cfg["models"]["lstm"]["grid"] == {"window": [20, 60], "hidden_dim": [32, 64]}
     assert cfg["models"]["transformer"]["grid"] == {"window": [20, 60]}
     assert cfg["models"]["transformer"]["d_model"] == 64

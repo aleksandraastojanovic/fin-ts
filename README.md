@@ -1,9 +1,10 @@
 # Regime-Aware Evaluation of Statistical and Deep Learning Models for Financial Time Series Forecasting
 
-> **Status: Phase 1 of 6 complete (data pipeline and market regimes).** No forecasting model has
-> been trained or evaluated yet, so this repository contains no model results. The methodology
-> below was fixed before any model was run. Sections marked *(planned)* describe steps that are
-> not implemented yet.
+> **Status: Phase 2 of 6 complete.** The data pipeline, market regimes, baselines, ARIMA and the
+> walk-forward framework are implemented and tested. The neural models are not implemented yet,
+> and no final experiment has been run, so this repository contains no model results. The
+> methodology below was fixed before any model was evaluated. Sections marked *(planned)*
+> describe steps that are not implemented yet.
 
 ## Research question
 
@@ -149,10 +150,11 @@ Under the alternative definition, the 1,062 bear days form 16 episodes, 8 of the
 `python report.py --regimes` writes all of these tables and two figures to
 `results/regimes-<data hash>/`: the SPY price with regimes shaded, and annual regime counts.
 
-## Walk-forward evaluation *(planned)*
+## Walk-forward evaluation
 
 There is one test fold per year from 2005 to 2025 (21 folds). The training window grows from
-1993-01-29.
+1993-01-29. The fold dates are defined once and shared by every model. Each model receives
+returns only up to the end of its test year.
 
 | Test year Y | Neural tuning data | Validation | Final training (all models) |
 |---|---|---|---|
@@ -160,16 +162,43 @@ There is one test fold per year from 2005 to 2025 (21 folds). The training windo
 | … | … | … | … |
 | 2025 | 1993 – 2023 | 2024 | 1993 – 2024 |
 
-- **Neural models.** Each configuration is trained with all five seeds. The configuration with
+- **Neural models** *(planned)*. Each configuration is trained with all five seeds. The configuration with
   the lowest mean validation MSE is chosen, and the epoch count is the median of the five seeds'
   best epochs. The models are then reinitialized and retrained on all data before $Y$, with the
   scaler fit on that training data only. That gives 840 training runs in total.
 - **ARIMA.** Select the order by AIC on data before $Y$. Forecast one day ahead, and only after
   each forecast append the realized return (`append(..., refit=False)`).
-- **Common sample.** Every model forecasts every test day (5,283), so all comparisons use
-  identical dates.
+- **Common sample.** Metrics are computed only on dates where every model has a forecast. If a
+  model is missing dates (for example because of a documented failure), the run's metadata
+  reports how many and which years.
+- **No look-ahead, tested.** For every model, the tests check that:
+  - changing $r_t$ or any later return never changes the forecast for day $t$;
+  - ARIMA's order and parameters are unaffected by test-year values;
+  - each actual return is appended only after its own forecast;
+  - models never receive data after their test year;
+  - fold boundaries are correct for all 21 years, on synthetic dates and on the real data.
 
-## Models and baselines *(planned)*
+### ARIMA details
+
+- **Parameterization.** With $d = 0$, statsmodels estimates a regression on a constant with
+  ARMA errors, so the constant is the process mean.
+- **Percent units.** Models are fitted on returns in percent, because the likelihood is
+  better-conditioned at that scale. Forecasts are converted back. Rescaling shifts every
+  candidate's AIC by the same amount, so the AICs are reported on the original return scale.
+  - Why this matters: on 1993–2004 training data, fitting in raw units sometimes stopped at a
+    clearly worse likelihood while still reporting convergence (ARIMA(1,0,1): AIC −18,424 instead
+    of −18,439), and that changed the selected order.
+- **Iteration limit.** At most 500 optimizer iterations; statsmodels' default of 50 stopped
+  ARIMA(3,0,3) three iterations short of converging.
+- **Failures.** A candidate is eligible only if it converged. Fits that fail or don't converge
+  are logged with their warnings and excluded. If no candidate converges, the model makes no
+  forecasts for that year and the failure is recorded; nothing is substituted.
+- **Diagnostics so far** (training data only, run before any test-period evaluation):
+  - All 336 candidate fits (21 folds × 16 orders) converged.
+  - The only warnings were statsmodels' notices about starting values.
+  - AIC chose the largest order in the grid, (3,0,3), in 17 of 21 folds.
+
+## Models and baselines
 
 | Model | Description |
 |---|---|
@@ -189,8 +218,10 @@ the per-date mean of the five seed forecasts; individual seeds are also reported
 - **RMSE** and **MAE.**
 - **RMSE skill vs. the zero forecast:** $1 - \mathrm{RMSE}_{model}/\mathrm{RMSE}_{zero}$. This is
   not an out-of-sample $R^2$.
-- **Directional accuracy.** Zero returns are excluded, and a zero forecast never counts as
-  correct (N/A for the zero forecast).
+- **Directional accuracy.** Days with a zero realized return are excluded. A forecast of exactly
+  zero is a "no call": it stays in the denominator and is never counted as correct. A model that
+  never makes a call, the zero forecast, gets N/A. The number of evaluated days and no-calls is
+  reported.
 
 ## Statistical inference *(planned)*
 
@@ -256,8 +287,19 @@ version is used when there are fewer than 25 discordant pairs.
 - **Configuration.** One YAML file, `configs/main.yaml`, holds every parameter.
   `configs/smoke.yaml` runs a small pipeline check whose outputs are labelled `smoke`.
 - **Data integrity.** The dataset is hashed, and the hash is checked every time it is loaded.
-- **Run outputs** *(planned)*. Each run writes to its own `results/<run-id>/` directory, with
-  predictions, metrics, tests, config, data hash, package versions and Git commit.
+- **Run outputs.** Each run writes to a new `results/<run_type>-<UTC timestamp>/` directory and
+  never overwrites an earlier one. It contains:
+  - `predictions.csv`, `metrics.csv` and `regime_counts.csv`;
+  - `selected_hyperparameters.json` and `arima_fits.csv` (every candidate fit with its warnings);
+  - `config.yaml` (the exact config used), `data_hash.txt` and `metadata.json`;
+  - `git_commit.txt`: the commit hash and whether the working tree had uncommitted changes. It is
+    read with Git read-only commands, and if no commit exists the file says so.
+- **Run types.** Every run is labelled:
+  - `final`: the full configured experiment;
+  - `smoke`: a pipeline check;
+  - `debug`: the main config restricted with `--models` or `--years`.
+
+  Only `final` runs are experimental results. `run.py` prints no performance numbers.
 - **Seeding** *(planned)*. Python, NumPy and PyTorch are seeded from one place. Everything runs on
   CPU. Bitwise reproducibility across platforms is not claimed.
 
@@ -281,7 +323,8 @@ pytest                                                        # test suite
 python scripts/download_data.py --config configs/main.yaml    # download once; later runs verify the hash
 python scripts/download_data.py --force                       # download again and compare hashes
 python report.py --regimes                                    # regime tables and figures
-python run.py --config configs/smoke.yaml                     # smoke test, not results (Phase 2+)
+python run.py --config configs/smoke.yaml --models zero expanding_mean always_up arima
+                                                              # smoke test of implemented models (not results)
 python run.py --config configs/main.yaml && python report.py  # full reproduction (Phases 5-6)
 ```
 
@@ -300,6 +343,9 @@ outputs.
 - **Sensitivity to definitions.** Results may depend on the regime definitions. For example, the
   price-only index relabels 6.8% of days.
 - **Limited replication.** Only five neural seeds are used.
+- **ARIMA's likelihood ignores volatility clustering.** ARIMA is fitted with a Gaussian
+  likelihood that assumes constant variance, and AIC picks the largest order in the grid in most
+  folds. Both are kept as predeclared; neither is tuned on test results.
 - **No trading costs.** Transaction costs are ignored. This is a forecasting study, not a trading
   strategy, and historical forecasting performance does not guarantee future performance.
 

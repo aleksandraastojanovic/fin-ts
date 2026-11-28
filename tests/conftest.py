@@ -1,5 +1,7 @@
 """Shared synthetic data that mimics the normalised Yahoo download."""
 
+import copy
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -57,3 +59,26 @@ def synthetic_data_cfg(synthetic_raw) -> dict:
 @pytest.fixture
 def main_cfg() -> dict:
     return load_config(PROJECT_ROOT / "configs" / "main.yaml")
+
+
+@pytest.fixture
+def small_cfg(main_cfg) -> dict:
+    """Main config with a 2 x 2 ARIMA grid, to keep model tests fast."""
+    cfg = copy.deepcopy(main_cfg)
+    cfg["models"]["arima"].update(p_values=[0, 1], q_values=[0, 1])
+    return cfg
+
+
+@pytest.fixture
+def returns() -> pd.Series:
+    """Synthetic daily total returns from 1993-02-01 to mid-1996 (first NaN dropped)."""
+    from fints.data import build_processed
+
+    return build_processed(make_raw(n=900))["ret"].dropna()
+
+
+@pytest.fixture
+def fold_1995(returns):
+    from fints.evaluate import make_folds
+
+    return make_folds(pd.DatetimeIndex(returns.index), [1995])[0]
