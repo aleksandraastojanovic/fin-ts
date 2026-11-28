@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+.env
+
+# Financial data: never committed (regenerate with scripts/download_data.py)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Experiment outputs: never committed unless explicitly agreed
+results/*
+!results/.gitkeep
+
+# Model checkpoints
+*.pt
+*.pth
+
+# OS / editor / tooling
+.DS_Store
+.idea/
+.vscode/
+.claude/

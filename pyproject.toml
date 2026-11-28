@@ -1,0 +1,10 @@
+[project]
+name = "fints"
+version = "0.1.0"
+description = "Regime-aware evaluation of statistical and deep learning models for daily SPY return forecasting"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"

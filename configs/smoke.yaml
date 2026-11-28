@@ -1,0 +1,105 @@
+# SMOKE TEST configuration: checks that the pipeline runs end to end.
+# Its outputs are labelled run_type="smoke" and are NOT experimental results.
+# Same keys as main.yaml (enforced by tests/test_config.py); only sizes are reduced.
+
+run:
+  name: smoke
+  run_type: smoke
+  output_dir: results
+
+data:
+  ticker: SPY
+  start: "1993-01-01"
+  expected_first_date: "1993-01-29"
+  end_inclusive: "2025-12-31"
+  download_end_exclusive: "2026-01-01"
+  auto_adjust: false
+  return_formula: total_return
+  yahoo_check_tolerance: 1.0e-5
+  raw_path: data/raw/spy_daily_raw.parquet
+  processed_path: data/processed/spy_daily.parquet
+  metadata_path: data/processed/spy_daily_metadata.json
+
+target:
+  kind: total_log_return
+  horizon: 1
+
+regimes:
+  index: total_return
+  primary:
+    lookback: 126
+    bull_above: 0.08
+    bear_below: -0.08
+  alternative:
+    ma_window: 200
+  bear_episode_gap: 63
+
+evaluation:
+  test_years: [2005]         # first and smallest fold
+
+models:
+  enabled: [zero, expanding_mean, always_up, arima, lstm, transformer]
+
+  arima:
+    d: 0
+    p_values: [0, 1]
+    q_values: [0, 1]
+    trend: c
+    selection: aic
+
+  lstm:
+    num_layers: 2
+    dropout: 0.2
+    grid:
+      window: [20]
+      hidden_dim: [32]
+
+  transformer:
+    num_layers: 2
+    d_model: 64
+    nhead: 4
+    dim_feedforward: 128
+    dropout: 0.1
+    grid:
+      window: [20]
+
+training:
+  device: cpu
+  optimizer: adam
+  learning_rate: 0.001
+  loss: mse
+  batch_size: 64
+  max_epochs: 3
+  early_stopping_patience: 2
+  hyperparameter_selection: shared_across_seeds
+  epoch_rule: median_best_epoch
+  scaler: standard
+  seeds: [42]
+  ensemble: mean
+
+statistical_tests:
+  alpha: 0.05
+  regime_inference: calendar_preserving
+  descriptive_only_groups: [primary.bear]
+  exploratory_groups: [alternative.bull, alternative.bear]
+  diebold_mariano:
+    benchmark: zero
+    loss: squared_error
+    hac_kernel: bartlett
+    hac_lag: 5
+    sensitivity_lags: [0, 10, 20]
+    reference: normal
+    alternative: two-sided
+  multiple_testing:
+    method: holm
+  mcnemar:
+    benchmark: always_up
+    exact_if_discordant_below: 25
+  bootstrap:
+    method: moving_block
+    metrics: [rmse_skill]
+    block_length: 20
+    sensitivity_block_lengths: [10, 40]
+    n_resamples: 200
+    confidence: 0.95
+    seed: 12345

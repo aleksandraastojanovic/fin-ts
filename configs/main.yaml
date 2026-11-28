@@ -1,0 +1,105 @@
+# Main experiment configuration: produces the FINAL results.
+# Every methodological parameter lives here; code must not hardcode them.
+
+run:
+  name: main
+  run_type: final            # "final" = the real experiment; "smoke" = pipeline check only
+  output_dir: results        # each run writes to its own results/<run-id>/ directory
+
+data:
+  ticker: SPY
+  start: "1993-01-01"                    # download start; SPY began trading on 1993-01-29
+  expected_first_date: "1993-01-29"      # validation fails if the data starts on another date
+  end_inclusive: "2025-12-31"
+  download_end_exclusive: "2026-01-01"   # yfinance `end` is exclusive
+  auto_adjust: false                     # raw close + dividends; Yahoo's adjusted close kept only as a check
+  return_formula: total_return           # r_t = ln((C_t + D_t) / C_{t-1})
+  yahoo_check_tolerance: 1.0e-5          # max |difference| allowed vs Yahoo's adjusted returns
+  raw_path: data/raw/spy_daily_raw.parquet
+  processed_path: data/processed/spy_daily.parquet
+  metadata_path: data/processed/spy_daily_metadata.json
+
+target:
+  kind: total_log_return     # r_t = ln((C_t + D_t) / C_{t-1})
+  horizon: 1                 # one trading day ahead
+
+regimes:                     # evaluation only: never used as model inputs
+  index: total_return        # I_t = I_{t-1} * (C_t + D_t) / C_{t-1}, I = 1 on the first trading day
+  primary:
+    lookback: 126            # R_{t-1,126} = I_{t-1} / I_{t-127} - 1
+    bull_above: 0.08         # bull if R > +8%
+    bear_below: -0.08        # bear if R < -8%; sideways otherwise (bounds inclusive)
+  alternative:
+    ma_window: 200           # bull if I_{t-1} > its 200-day average at t-1, else bear (binary)
+  bear_episode_gap: 63       # descriptive only: bear runs fewer than 63 trading days apart form one episode
+
+evaluation:                  # expanding training window from the first trading day
+  test_years: [2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015,
+               2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+
+models:
+  enabled: [zero, expanding_mean, always_up, arima, lstm, transformer]
+
+  arima:
+    d: 0                     # model returns, not price levels
+    p_values: [0, 1, 2, 3]
+    q_values: [0, 1, 2, 3]
+    trend: c                 # constant included in every candidate order
+    selection: aic           # selected on data before the test year only
+
+  lstm:
+    num_layers: 2
+    dropout: 0.2
+    grid:
+      window: [20, 60]
+      hidden_dim: [32, 64]
+
+  transformer:
+    num_layers: 2
+    d_model: 64
+    nhead: 4
+    dim_feedforward: 128     # not fixed by the spec; PyTorch's default (2048) is oversized for this data
+    dropout: 0.1
+    grid:
+      window: [20, 60]
+
+training:
+  device: cpu
+  optimizer: adam
+  learning_rate: 0.001
+  loss: mse
+  batch_size: 64
+  max_epochs: 100
+  early_stopping_patience: 10
+  hyperparameter_selection: shared_across_seeds  # one choice per fold: lowest mean validation MSE over seeds
+  epoch_rule: median_best_epoch                  # final epoch count = median of the seeds' best epochs
+  scaler: standard           # fitted on training data only
+  seeds: [42, 123, 2024, 7, 99]
+  ensemble: mean             # primary neural forecast = per-date mean of the seed forecasts
+
+statistical_tests:
+  alpha: 0.05
+  regime_inference: calendar_preserving   # masked HAC and block bootstrap on the full calendar series
+  descriptive_only_groups: [primary.bear]
+  exploratory_groups: [alternative.bull, alternative.bear]
+  diebold_mariano:
+    benchmark: zero
+    loss: squared_error      # d_t = e_zero,t^2 - e_model,t^2 (positive = model better)
+    hac_kernel: bartlett     # Newey-West
+    hac_lag: 5               # predeclared primary lag
+    sensitivity_lags: [0, 10, 20]
+    reference: normal        # no HLN correction (see README)
+    alternative: two-sided
+  multiple_testing:
+    method: holm
+  mcnemar:
+    benchmark: always_up
+    exact_if_discordant_below: 25
+  bootstrap:
+    method: moving_block     # returns, all forecasts and regime labels resampled jointly
+    metrics: [rmse_skill]
+    block_length: 20         # about one trading month, close to n^(1/3) for n = 5,283
+    sensitivity_block_lengths: [10, 40]
+    n_resamples: 5000
+    confidence: 0.95
+    seed: 12345
