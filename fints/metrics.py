@@ -73,10 +73,11 @@ def summarize(predictions: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for (model, seed), g in sample.groupby(["model", "seed"], dropna=False, sort=False):
         direction_only = g["predicted_return"].isna().all()
+        member = g["member"].iloc[0] if "member" in g else ("seed" if pd.notna(seed) else "single")
         for definition, regime in GROUPS:
             sub = g if definition == "all" else g[g[f"{definition}_regime"] == regime]
             a = sub["actual"].to_numpy()
-            row: dict[str, Any] = {"model": model, "seed": seed, "definition": definition,
+            row: dict[str, Any] = {"model": model, "member": member, "seed": seed, "definition": definition,
                                    "regime": regime, "n_obs": len(sub), "rmse_zero": rmse(a, np.zeros_like(a))}
             if direction_only:
                 row.update(rmse=float("nan"), mae=float("nan"), rmse_skill=float("nan"))
@@ -85,6 +86,6 @@ def summarize(predictions: pd.DataFrame) -> pd.DataFrame:
                 row.update(rmse=rmse(a, p), mae=mae(a, p), rmse_skill=rmse_skill(a, p))
             row.update(directional_outcomes(a, sub["predicted_direction"].to_numpy()))
             rows.append(row)
-    columns = ["model", "seed", "definition", "regime", "n_obs", "rmse", "mae", "rmse_zero",
+    columns = ["model", "member", "seed", "definition", "regime", "n_obs", "rmse", "mae", "rmse_zero",
                "rmse_skill", "n_directional", "n_no_call", "n_correct", "directional_accuracy"]
     return pd.DataFrame(rows, columns=columns)

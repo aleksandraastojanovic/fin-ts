@@ -152,3 +152,45 @@ def test_forecasts_outside_the_test_year_are_rejected(returns, small_cfg):
     labels = pd.DataFrame({"primary": "bull", "alternative": "bull"}, index=returns.index)
     with pytest.raises(ValueError, match="outside test year"):
         run_walk_forward(returns, labels, small_cfg, {"leaky": leaky}, [1995])
+
+
+# --- neural networks ----------------------------------------------------------------------
+
+def test_lstm_forecast_for_day_t_ignores_r_t_and_later(returns, fold_1995, nn_cfg):
+    from fints.models import lstm
+
+    visible = returns.loc[: fold_1995.test[-1]]
+    before = lstm.forecast_fold(visible, fold_1995, nn_cfg)
+    day = fold_1995.test[120]
+    shocked = visible.copy()
+    shocked.loc[day:] = shocked.loc[day:] * 10 + 0.05
+    after = lstm.forecast_fold(shocked, fold_1995, nn_cfg)
+    # Each date appears once per seed plus once for the ensemble, so filter rather than slice.
+    a, b = after.predictions, before.predictions
+    pd.testing.assert_frame_equal(a[a.index <= day], b[b.index <= day], check_exact=True)
+    assert not a.equals(b)
+
+
+def test_lstm_test_year_is_never_used_for_tuning_scaling_or_training(returns, fold_1995, nn_cfg):
+    from fints.models import lstm
+
+    visible = returns.loc[: fold_1995.test[-1]]
+    before = lstm.forecast_fold(visible, fold_1995, nn_cfg).selected
+    shocked = visible.copy()
+    shocked.loc[fold_1995.test] = np.random.default_rng(5).normal(0, 0.05, len(fold_1995.test))
+    after = lstm.forecast_fold(shocked, fold_1995, nn_cfg).selected
+    for key in ("candidates", "window", "hidden_dim", "epochs", "tuning_scaler", "final_scaler", "n_train_final"):
+        assert after[key] == before[key], key  # validation losses, early stopping, scalers unchanged
+    assert pd.Timestamp(before["train_target_last_date"]) < fold_1995.test[0]
+
+
+def test_validation_year_is_not_used_to_fit_the_tuning_scaler(returns, fold_1995, nn_cfg):
+    from fints.models import lstm
+
+    visible = returns.loc[: fold_1995.test[-1]]
+    before = lstm.forecast_fold(visible, fold_1995, nn_cfg).selected
+    shocked = visible.copy()
+    shocked.loc[fold_1995.validation] = shocked.loc[fold_1995.validation] * 3
+    after = lstm.forecast_fold(shocked, fold_1995, nn_cfg).selected
+    assert after["tuning_scaler"] == before["tuning_scaler"]
+    assert after["final_scaler"] != before["final_scaler"]  # Y-1 is final training data, by design

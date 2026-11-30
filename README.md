@@ -1,8 +1,9 @@
 # Regime-Aware Evaluation of Statistical and Deep Learning Models for Financial Time Series Forecasting
 
-> **Status: Phase 2 of 6 complete.** The data pipeline, market regimes, baselines, ARIMA and the
-> walk-forward framework are implemented and tested. The neural models are not implemented yet,
-> and no final experiment has been run, so this repository contains no model results. The
+> **Status: Phase 3 of 6 complete.** The data pipeline, market regimes, baselines, ARIMA, the
+> LSTM and the walk-forward framework are implemented and tested. The Transformer is not
+> implemented yet, and no final experiment has been run, so this repository contains no model
+> results. The
 > methodology below was fixed before any model was evaluated. Sections marked *(planned)*
 > describe steps that are not implemented yet.
 
@@ -162,10 +163,11 @@ returns only up to the end of its test year.
 | … | … | … | … |
 | 2025 | 1993 – 2023 | 2024 | 1993 – 2024 |
 
-- **Neural models** *(planned)*. Each configuration is trained with all five seeds. The configuration with
-  the lowest mean validation MSE is chosen, and the epoch count is the median of the five seeds'
-  best epochs. The models are then reinitialized and retrained on all data before $Y$, with the
-  scaler fit on that training data only. That gives 840 training runs in total.
+- **Neural models** (LSTM implemented; Transformer planned). Each configuration is trained with
+  all five seeds. The configuration with the lowest mean validation MSE is chosen, and the epoch
+  count is the median of the five seeds' best epochs. The models are then reinitialized and
+  retrained on all data before $Y$, with the scaler fit on that training data only. That gives
+  840 training runs in total. Details in [Neural network training](#neural-network-training).
 - **ARIMA.** Select the order by AIC on data before $Y$. Forecast one day ahead, and only after
   each forecast append the realized return (`append(..., refit=False)`).
 - **Common sample.** Metrics are computed only on dates where every model has a forecast. If a
@@ -206,12 +208,50 @@ returns only up to the end of its test year.
 | Expanding mean | Mean of all returns observed before $t$ |
 | Always up | Directional benchmark only (no return forecast) |
 | ARIMA(p, 0, q) | With constant; $p, q \in \{0,1,2,3\}$ selected by AIC |
-| LSTM | 2 layers, dropout 0.2; window $\in \{20, 60\}$, hidden size $\in \{32, 64\}$ |
+| LSTM | 2 layers, dropout 0.2, linear head on the last time step; window $\in \{20, 60\}$, hidden size $\in \{32, 64\}$ (12,961 or 50,497 trainable parameters) |
 | Transformer | 2-layer encoder, $d_{model}=64$, 4 heads, feed-forward width 128, learned positional encoding, causal mask; window $\in \{20, 60\}$ |
 
 The neural models use Adam (learning rate 0.001), MSE loss, batch size 64, at most 100 epochs,
 early stopping with patience 10, and seeds 42, 123, 2024, 7 and 99. The primary neural forecast is
 the per-date mean of the five seed forecasts; individual seeds are also reported.
+
+## Neural network training
+
+The same procedure is used for the LSTM and, in Phase 4, the Transformer (`fints/training.py`).
+
+- **Inputs.** The input for target $r_t$ is the window $r_{t-W},\dots,r_{t-1}$, so the
+  target-day return is never part of its own input. Inputs and targets are standardized with one
+  scaler, fitted on returns from a training period only:
+  - **Tuning step:** returns before $Y-1$. The validation year is excluded.
+  - **Final step:** all returns before $Y$. At that point $Y-1$ is training data; the test year
+    never is.
+- **Training.** Adam (learning rate 0.001) and MSE on standardized returns, batch size 64. Batches
+  are shuffled with a generator seeded by the run's seed.
+- **Early stopping (tuning only).** Validation MSE is computed after every epoch. Training stops
+  after 10 epochs without improvement, and the best epoch's weights give the configuration's
+  validation score.
+- **Selection.** The configuration with the lowest mean validation MSE over the five seeds wins.
+  The epoch count is the median of the seeds' best epochs, rounded up. The final models train for
+  exactly that many epochs, with no validation data.
+- **Forecasts.** Parameters stay fixed during the test year, and each window ends the day before
+  its target. Forecasting all windows at once is therefore the same as forecasting day by day.
+  Tests confirm that changing $r_t$ or later never changes the forecast for $t$, and that test-year
+  values never change the validation losses, early stopping, scalers or selected configuration.
+- **Compute.** On an Apple M5 CPU (4 PyTorch threads), the full LSTM tuning for the first fold
+  (4 configurations × 5 seeds, training on 1993–2003 and validating on 2004) took 2.5 minutes.
+  Early stopping triggered in every run (best epochs 2–30). Scaling with training-set size, the
+  whole LSTM walk-forward is estimated at about 2 hours.
+- **Reproducibility.** `set_seed()` seeds Python, NumPy and PyTorch and turns on PyTorch's
+  deterministic algorithms. Everything runs on CPU, and the thread count is recorded. The same seed
+  gives identical forecasts on the same machine; bitwise equality across platforms is not claimed.
+- **Outputs.**
+  - `predictions.csv` stores each seed's forecast (`member = seed`) and the ensemble mean
+    (`member = ensemble`, empty seed). Baselines and ARIMA are `single`.
+  - `training_history.csv` holds every epoch's training and validation loss, for tuning and final
+    runs, on standardized returns.
+  - `selected_hyperparameters.json` records, per fold: the chosen configuration and epoch count,
+    the trainable parameter count, every candidate's validation MSE and best epoch per seed, both
+    scalers, and the training time.
 
 ## Evaluation metrics
 
@@ -323,7 +363,7 @@ pytest                                                        # test suite
 python scripts/download_data.py --config configs/main.yaml    # download once; later runs verify the hash
 python scripts/download_data.py --force                       # download again and compare hashes
 python report.py --regimes                                    # regime tables and figures
-python run.py --config configs/smoke.yaml --models zero expanding_mean always_up arima
+python run.py --config configs/smoke.yaml --models zero expanding_mean always_up arima lstm
                                                               # smoke test of implemented models (not results)
 python run.py --config configs/main.yaml && python report.py  # full reproduction (Phases 5-6)
 ```

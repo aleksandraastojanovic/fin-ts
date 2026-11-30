@@ -28,7 +28,7 @@ import yaml
 from fints.data import load_processed, read_metadata
 from fints.evaluate import ForecastFunction, run_walk_forward
 from fints.metrics import common_dates, summarize
-from fints.models import arima, baselines
+from fints.models import arima, baselines, lstm
 from fints.regimes import regime_counts_by_year, regime_labels
 from fints.reproducibility import environment_info, git_info
 from fints.utils import KNOWN_MODELS, PROJECT_ROOT, load_config
@@ -38,7 +38,9 @@ FORECASTERS: dict[str, ForecastFunction] = {
     "expanding_mean": baselines.expanding_mean_forecast,
     "always_up": baselines.always_up_direction,
     "arima": arima.forecast_fold,
+    "lstm": lstm.forecast_fold,
 }
+NEURAL_MODELS = ("lstm", "transformer")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -105,7 +107,7 @@ def _git_text(info: dict[str, Any]) -> str:
 
 def run_experiment(cfg: dict[str, Any], models: list[str], years: list[int], run_type: str,
                    overrides: dict[str, Any], config_path: Path | None = None,
-                   root: Path = PROJECT_ROOT) -> Path:
+                   root: Path = PROJECT_ROOT, progress=None) -> Path:
     processed = load_processed(cfg["data"], root)  # refuses data whose hash changed
     data_meta = read_metadata(cfg["data"], root)
     returns = processed["ret"].dropna()
@@ -128,6 +130,11 @@ def run_experiment(cfg: dict[str, Any], models: list[str], years: list[int], run
         "git": git,
         "environment": environment_info(),
     }
+    if any(m in NEURAL_MODELS for m in models):
+        import torch
+
+        metadata["torch"] = {"num_threads": torch.get_num_threads(), "device": cfg["training"]["device"],
+                             "seeds": cfg["training"]["seeds"]}
     if config_path is not None:
         shutil.copyfile(config_path, run_dir / "config.yaml")
     else:
@@ -138,7 +145,8 @@ def run_experiment(cfg: dict[str, Any], models: list[str], years: list[int], run
 
     start = time.perf_counter()
     try:
-        result = run_walk_forward(returns, labels, cfg, {m: FORECASTERS[m] for m in models}, years)
+        result = run_walk_forward(returns, labels, cfg, {m: FORECASTERS[m] for m in models}, years,
+                                  on_fold_done=progress)
         preds = result.predictions
         preds.to_csv(run_dir / "predictions.csv", index=False, date_format="%Y-%m-%d")
         summarize(preds).assign(run_type=run_type).to_csv(run_dir / "metrics.csv", index=False)
@@ -148,6 +156,9 @@ def run_experiment(cfg: dict[str, Any], models: list[str], years: list[int], run
                     {m: {str(y): v for y, v in sel.items()} for m, sel in result.selected.items() if sel})
         if result.logs.get("arima"):
             pd.DataFrame(result.logs["arima"]).to_csv(run_dir / "arima_fits.csv", index=False)
+        neural_history = [row for m in NEURAL_MODELS for row in result.logs.get(m, [])]
+        if neural_history:  # losses are MSE on standardised returns
+            pd.DataFrame(neural_history).to_csv(run_dir / "training_history.csv", index=False)
 
         n_test = len(test_dates)
         coverage = (preds.groupby(["model", "seed"], dropna=False).size()
@@ -188,7 +199,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"Run type: {run_type}" + (" (NOT the final experiment)" if run_type != "final" else ""))
     print(f"Models: {', '.join(models)} | test years: {years[0]}-{years[-1]} ({len(years)})")
-    run_dir = run_experiment(cfg, models, years, run_type, overrides, Path(args.config))
+    run_dir = run_experiment(cfg, models, years, run_type, overrides, Path(args.config),
+                             progress=lambda m, y, s: print(f"  {m} {y}: {s:.1f} s", flush=True))
     meta = json.loads((run_dir / "metadata.json").read_text())
     print(f"Saved to {run_dir} in {meta['duration_seconds']} s")
     print(f"  test days: {meta['n_test_days']}, common forecast dates: {meta['n_common_dates']}")

@@ -1,12 +1,12 @@
 """Seeding and run provenance.
 
-Implemented so far: environment and package-version capture, and read-only Git provenance.
-Planned: set_seed() (Phase 3).
+Seeding, environment and package-version capture, and read-only Git provenance.
 """
 
 from __future__ import annotations
 
 import platform
+import random
 import subprocess
 import sys
 from importlib import metadata
@@ -25,6 +25,23 @@ PACKAGES = (
     "matplotlib",
     "PyYAML",
 )
+
+
+def set_seed(seed: int) -> None:
+    """Seed Python, NumPy and PyTorch (CPU and, if present, CUDA); use deterministic kernels.
+
+    Results are reproducible on the same machine, library versions and thread count.
+    Bitwise equality across platforms is not claimed.
+    """
+    import numpy as np
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.use_deterministic_algorithms(True)
 
 
 def package_versions() -> dict[str, str]:

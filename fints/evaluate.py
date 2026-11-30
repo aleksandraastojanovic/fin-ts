@@ -15,9 +15,20 @@ import numpy as np
 import pandas as pd
 
 PREDICTION_COLUMNS = [
-    "date", "test_year", "model", "seed", "actual", "predicted_return",
+    "date", "test_year", "model", "member", "seed", "actual", "predicted_return",
     "predicted_direction", "primary_regime", "alternative_regime",
 ]
+
+
+def member_labels(predictions: pd.DataFrame) -> pd.Series:
+    """'single' for models without seeds; for seeded (neural) models 'seed' per seed and
+    'ensemble' for the per-date mean (stored with seed <NA>)."""
+    seeded = set(predictions.loc[predictions["seed"].notna(), "model"])
+    return pd.Series(
+        np.where(predictions["seed"].notna(), "seed",
+                 np.where(predictions["model"].isin(seeded), "ensemble", "single")),
+        index=predictions.index,
+    )
 
 
 @dataclass(frozen=True)
@@ -101,8 +112,12 @@ def run_walk_forward(
     cfg: dict[str, Any],
     forecasters: dict[str, ForecastFunction],
     test_years: list[int],
+    on_fold_done: Callable[[str, int, float], None] | None = None,
 ) -> WalkForwardResult:
-    """Run every forecaster on every fold and collect forecasts with actuals and regimes."""
+    """Run every forecaster on every fold and collect forecasts with actuals and regimes.
+
+    `on_fold_done(model, test_year, seconds)` is called after each fold (progress only).
+    """
     if returns.isna().any():
         raise ValueError("returns must not contain NaN (drop the first row of the dataset)")
     folds = make_folds(pd.DatetimeIndex(returns.index), test_years)
@@ -116,8 +131,10 @@ def run_walk_forward(
             visible = returns.loc[: fold.test[-1]]  # nothing after the test year is passed in
             start = time.perf_counter()
             result = forecast(visible, fold, cfg)
-            timings.append({"model": name, "test_year": fold.test_year,
-                            "seconds": round(time.perf_counter() - start, 3)})
+            seconds = round(time.perf_counter() - start, 3)
+            timings.append({"model": name, "test_year": fold.test_year, "seconds": seconds})
+            if on_fold_done is not None:
+                on_fold_done(name, fold.test_year, seconds)
             logs[name].extend(result.log)
             if result.selected:
                 selected[name][fold.test_year] = result.selected
@@ -146,8 +163,8 @@ def run_walk_forward(
                 )
             )
 
-    predictions = (
-        pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=PREDICTION_COLUMNS)
-    )
+    columns = [c for c in PREDICTION_COLUMNS if c != "member"]
+    predictions = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
     predictions["seed"] = predictions["seed"].astype("Int64")
+    predictions["member"] = member_labels(predictions)
     return WalkForwardResult(predictions[PREDICTION_COLUMNS], logs, selected, failures, timings)

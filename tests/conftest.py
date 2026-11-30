@@ -70,6 +70,15 @@ def small_cfg(main_cfg) -> dict:
 
 
 @pytest.fixture
+def nn_cfg(small_cfg) -> dict:
+    """Tiny neural settings (2 configurations, 2 seeds, a few epochs) for fast tests."""
+    cfg = copy.deepcopy(small_cfg)
+    cfg["models"]["lstm"].update(grid={"window": [5, 10], "hidden_dim": [4]})
+    cfg["training"].update(max_epochs=4, early_stopping_patience=2, seeds=[1, 2])
+    return cfg
+
+
+@pytest.fixture
 def returns() -> pd.Series:
     """Synthetic daily total returns from 1993-02-01 to mid-1996 (first NaN dropped)."""
     from fints.data import build_processed
