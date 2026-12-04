@@ -28,7 +28,7 @@ import yaml
 from fints.data import load_processed, read_metadata
 from fints.evaluate import ForecastFunction, run_walk_forward
 from fints.metrics import common_dates, summarize
-from fints.models import arima, baselines, lstm
+from fints.models import arima, baselines, lstm, transformer
 from fints.regimes import regime_counts_by_year, regime_labels
 from fints.reproducibility import environment_info, git_info
 from fints.utils import KNOWN_MODELS, PROJECT_ROOT, load_config
@@ -39,6 +39,7 @@ FORECASTERS: dict[str, ForecastFunction] = {
     "always_up": baselines.always_up_direction,
     "arima": arima.forecast_fold,
     "lstm": lstm.forecast_fold,
+    "transformer": transformer.forecast_fold,
 }
 NEURAL_MODELS = ("lstm", "transformer")
 

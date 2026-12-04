@@ -74,6 +74,7 @@ def nn_cfg(small_cfg) -> dict:
     """Tiny neural settings (2 configurations, 2 seeds, a few epochs) for fast tests."""
     cfg = copy.deepcopy(small_cfg)
     cfg["models"]["lstm"].update(grid={"window": [5, 10], "hidden_dim": [4]})
+    cfg["models"]["transformer"].update(grid={"window": [5, 10]}, d_model=8, nhead=2, dim_feedforward=16)
     cfg["training"].update(max_epochs=4, early_stopping_patience=2, seeds=[1, 2])
     return cfg
 

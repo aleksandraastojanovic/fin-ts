@@ -47,8 +47,12 @@ def test_main_config_matches_predeclared_design():
     assert arima["p_values"] == arima["q_values"] == [0, 1, 2, 3]
     assert (arima["trend"], arima["fit_scale"], arima["maxiter"]) == ("c", 100, 500)
     assert cfg["models"]["lstm"]["grid"] == {"window": [20, 60], "hidden_dim": [32, 64]}
-    assert cfg["models"]["transformer"]["grid"] == {"window": [20, 60]}
-    assert cfg["models"]["transformer"]["d_model"] == 64
+    lstm = cfg["models"]["lstm"]
+    assert (lstm["num_layers"], lstm["dropout"]) == (2, 0.2)
+    transformer = cfg["models"]["transformer"]
+    assert transformer["grid"] == {"window": [20, 60]}
+    assert (transformer["num_layers"], transformer["d_model"], transformer["nhead"]) == (2, 64, 4)
+    assert (transformer["dim_feedforward"], transformer["dropout"]) == (128, 0.1)
 
     training = cfg["training"]
     assert training["seeds"] == [42, 123, 2024, 7, 99]

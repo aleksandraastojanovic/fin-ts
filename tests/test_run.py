@@ -11,22 +11,30 @@ import run
 from conftest import make_data_cfg, make_raw
 from fints.data import prepare_dataset
 from fints.reproducibility import git_info
-from fints.utils import PROJECT_ROOT, load_config
+from fints.utils import KNOWN_MODELS, PROJECT_ROOT, load_config
 
 SMOKE = load_config(PROJECT_ROOT / "configs" / "smoke.yaml")
 
 
 def test_run_type_labels(main_cfg):
-    implemented = ["zero", "expanding_mean", "always_up", "arima", "lstm"]
-    with pytest.raises(NotImplementedError, match="transformer"):
-        run.resolve_run(main_cfg, None, None)  # the Transformer is not implemented yet
-    _, _, run_type, overrides = run.resolve_run(main_cfg, implemented, None)
-    assert run_type == "debug" and overrides == {"models": implemented}
-    _, years, run_type, _ = run.resolve_run(main_cfg, implemented, [2008, 2005])
+    models, years, run_type, overrides = run.resolve_run(main_cfg, None, None)
+    assert run_type == "final" and overrides == {}
+    assert models == main_cfg["models"]["enabled"] and years == list(range(2005, 2026))
+    subset = ["zero", "arima", "transformer"]
+    _, _, run_type, overrides = run.resolve_run(main_cfg, subset, None)
+    assert run_type == "debug" and overrides == {"models": subset}
+    _, years, run_type, _ = run.resolve_run(main_cfg, None, [2008, 2005])
     assert run_type == "debug" and years == [2005, 2008]
-    assert run.resolve_run(SMOKE, implemented, None)[2] == "smoke"
+    assert run.resolve_run(SMOKE, None, None)[2] == "smoke"
     with pytest.raises(ValueError, match="configured test years"):
-        run.resolve_run(main_cfg, implemented, [2004])
+        run.resolve_run(main_cfg, None, [2004])
+
+
+def test_every_known_model_is_implemented_and_missing_ones_are_refused(main_cfg, monkeypatch):
+    assert set(run.FORECASTERS) == set(KNOWN_MODELS)
+    monkeypatch.delitem(run.FORECASTERS, "transformer")
+    with pytest.raises(NotImplementedError, match="transformer"):
+        run.resolve_run(main_cfg, None, None)
 
 
 def test_run_directories_are_never_reused(tmp_path):
@@ -42,12 +50,12 @@ def test_run_experiment_writes_every_output(tmp_path, nn_cfg):
     prepare_dataset(data_cfg, root=tmp_path, downloader=lambda *_: raw.copy())
     cfg = copy.deepcopy(nn_cfg)
     cfg.update(data=data_cfg, evaluation={"test_years": [1995, 1996]})
-    models = ["zero", "expanding_mean", "always_up", "arima", "lstm"]
+    models = ["zero", "expanding_mean", "always_up", "arima", "lstm", "transformer"]
     seen = []
 
     run_dir = run.run_experiment(cfg, models, [1995, 1996], "smoke", {"models": models}, root=tmp_path,
                                  progress=lambda m, y, s: seen.append((m, y)))
-    assert len(seen) == 10  # 5 models x 2 folds
+    assert len(seen) == 12  # 6 models x 2 folds
     expected = {"predictions.csv", "metrics.csv", "regime_counts.csv", "selected_hyperparameters.json",
                 "arima_fits.csv", "training_history.csv", "config.yaml", "metadata.json",
                 "data_hash.txt", "git_commit.txt"}
@@ -60,17 +68,20 @@ def test_run_experiment_writes_every_output(tmp_path, nn_cfg):
     assert (run_dir / "data_hash.txt").read_text().strip() == meta["data"]["sha256"]
 
     preds = pd.read_csv(run_dir / "predictions.csv")
-    # 4 single-forecast models + LSTM (2 seeds + ensemble) per test day
-    assert len(preds) == 7 * meta["n_test_days"]
-    lstm_members = preds[preds["model"] == "lstm"].groupby("member")["seed"].unique()
-    assert set(lstm_members.index) == {"seed", "ensemble"} and pd.isna(lstm_members["ensemble"]).all()
-    assert set(preds.loc[preds["model"] != "lstm", "member"]) == {"single"}
+    # 4 single-forecast models + 2 neural models x (2 seeds + ensemble) per test day
+    assert len(preds) == 10 * meta["n_test_days"]
+    neural = preds["model"].isin(["lstm", "transformer"])
+    for name in ("lstm", "transformer"):
+        members = preds[preds["model"] == name].groupby("member")["seed"].unique()
+        assert set(members.index) == {"seed", "ensemble"} and pd.isna(members["ensemble"]).all()
+    assert set(preds.loc[~neural, "member"]) == {"single"}
     metrics = pd.read_csv(run_dir / "metrics.csv")
     assert (metrics["run_type"] == "smoke").all() and "member" in metrics
     selected = json.loads((run_dir / "selected_hyperparameters.json").read_text())
-    assert set(selected["arima"]) == set(selected["lstm"]) == {"1995", "1996"}
+    assert set(selected["arima"]) == set(selected["lstm"]) == set(selected["transformer"]) == {"1995", "1996"}
     history = pd.read_csv(run_dir / "training_history.csv")
     assert set(history["stage"]) == {"tuning", "final"} and set(history["seed"]) == {1, 2}
+    assert set(history["model"]) == {"lstm", "transformer"}
     assert meta["torch"]["device"] == "cpu" and meta["torch"]["num_threads"] >= 1
 
     again = run.run_experiment(cfg, models, [1995], "smoke", {}, root=tmp_path)

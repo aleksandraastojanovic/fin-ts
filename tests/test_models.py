@@ -1,4 +1,5 @@
-"""Baselines and ARIMA: outputs, selection rule, failure handling, sequential forecasting."""
+"""Baselines, ARIMA and the neural models: outputs, selection rules, failure handling,
+sequential forecasting, training and reproducibility."""
 
 import numpy as np
 import pytest
@@ -6,7 +7,7 @@ import torch
 from statsmodels.tsa.arima.model import ARIMA
 
 from fints.features import make_windows
-from fints.models import arima, baselines, lstm
+from fints.models import arima, baselines, lstm, transformer
 from fints.models.arima import CandidateFit, select_order
 from fints.reproducibility import set_seed
 from fints.training import (
@@ -195,8 +196,90 @@ def test_configuration_selection_and_epoch_rule():
     assert median_epoch([2, 3]) == 3  # rounded up
 
 
-def test_lstm_fold_returns_seed_and_ensemble_forecasts(returns, fold_1995, nn_cfg):
-    result = lstm.forecast_fold(returns, fold_1995, nn_cfg)
+# --- Transformer --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("window, n_params", [(20, 68_417), (60, 70_977)])
+def test_transformer_input_output_shapes_and_parameter_count(window, n_params):
+    model = transformer.TransformerForecaster(window, d_model=64, nhead=4, num_layers=2,
+                                              dim_feedforward=128, dropout=0.1)
+    assert model(torch.randn(8, window, 1)).shape == (8,)
+    # input projection 128 + positions window*64 + two encoder layers 2*33,472 + head 65
+    assert count_parameters(model) == n_params
+    with pytest.raises(ValueError, match="windows of length"):
+        model(torch.randn(8, window + 1, 1))
+
+
+def test_transformer_layers_are_initialised_independently():
+    set_seed(0)
+    model = transformer.TransformerForecaster(10, 16, 2, 2, 32, 0.1)
+    assert not torch.equal(model.layers[0].linear1.weight, model.layers[1].linear1.weight)
+
+
+def test_transformer_causal_mask_hides_later_positions():
+    set_seed(0)
+    model = transformer.TransformerForecaster(12, 16, 2, 2, 32, 0.1).eval()
+    x = torch.randn(4, 12, 1)
+    changed = x.clone()
+    changed[:, 7] += 3.0
+    with torch.no_grad():
+        before, after = model.encode(x), model.encode(changed)
+    torch.testing.assert_close(after[:, :7], before[:, :7], rtol=0, atol=0)  # positions 0..6 unaffected
+    assert not torch.allclose(after[:, 7:], before[:, 7:])                    # so the check is not vacuous
+
+
+def test_transformer_trains_on_cpu_and_learns_a_simple_pattern():
+    X, y = ar_windows()
+    set_seed(0)
+    model = transformer.TransformerForecaster(10, 16, 2, 2, 32, 0.0)
+    out = train(model, (X, y), None, epochs=15, patience=None, seed=0, **FIT)
+    assert next(model.parameters()).device.type == "cpu"
+    assert out.history[-1]["train_loss"] < 0.8 * float(np.var(y))  # better than predicting the mean
+    assert np.isfinite(predict(model, X)).all()
+
+
+def _trained_transformer(seed: int):
+    X, y = ar_windows(n=300)
+    set_seed(seed)
+    model = transformer.TransformerForecaster(10, 16, 2, 2, 32, 0.1)
+    train(model, (X, y), None, epochs=3, patience=None, seed=seed, **FIT)
+    return model, X
+
+
+def test_transformer_same_seed_reproduces_predictions_and_different_seeds_differ():
+    first, X = _trained_transformer(7)
+    again, _ = _trained_transformer(7)
+    other, _ = _trained_transformer(8)
+    np.testing.assert_array_equal(predict(first, X), predict(again, X))
+    assert not np.array_equal(predict(first, X), predict(other, X))
+
+
+def test_transformer_save_and_load_reproduce_the_same_predictions(tmp_path):
+    model, X = _trained_transformer(3)
+    save_model(model, tmp_path / "transformer.pt")
+    loaded = load_model(transformer.TransformerForecaster(10, 16, 2, 2, 32, 0.1), tmp_path / "transformer.pt")
+    np.testing.assert_array_equal(predict(loaded, X), predict(model, X))
+
+
+# --- both neural models -------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["lstm", "transformer"])
+def test_forecasting_all_windows_at_once_matches_one_window_at_a_time(name):
+    set_seed(0)
+    model = (lstm.LSTMForecaster(8, 2, 0.2) if name == "lstm"
+             else transformer.TransformerForecaster(10, 16, 2, 2, 32, 0.1))
+    X = np.random.default_rng(0).normal(size=(200, 10, 1)).astype(np.float32)
+    together = predict(model, X)
+    one_by_one = np.concatenate([predict(model, X[i : i + 1]) for i in range(len(X))])
+    np.testing.assert_allclose(together, one_by_one, rtol=0, atol=1e-5)  # float32 rounding only
+
+
+GRID_KEYS = {"lstm": {"window", "hidden_dim"}, "transformer": {"window"}}
+FORECAST_FOLD = {"lstm": lstm.forecast_fold, "transformer": transformer.forecast_fold}
+
+
+@pytest.mark.parametrize("name", ["lstm", "transformer"])
+def test_neural_fold_returns_seed_and_ensemble_forecasts(name, returns, fold_1995, nn_cfg):
+    result = FORECAST_FOLD[name](returns, fold_1995, nn_cfg)
     p = result.predictions
     seeds = p[p["seed"].notna()]
     ensemble = p[p["seed"].isna()]
@@ -207,8 +290,9 @@ def test_lstm_fold_returns_seed_and_ensemble_forecasts(returns, fold_1995, nn_cf
     np.testing.assert_allclose(ensemble["predicted_return"], by_date.loc[ensemble.index], rtol=1e-12)
 
     s = result.selected
-    assert {"window", "hidden_dim", "epochs", "n_params", "candidates", "seeds"} <= set(s)
+    assert GRID_KEYS[name] | {"epochs", "n_params", "candidates", "seeds"} <= set(s)
     assert len(s["candidates"]) == 2 and s["seeds"] == [1, 2]
     final_rows = [r for r in result.log if r["stage"] == "final"]
     assert len(final_rows) == s["epochs"] * 2  # each seed trained exactly `epochs` epochs
     assert {r["stage"] for r in result.log} == {"tuning", "final"}
+    assert {r["model"] for r in result.log} == {name}
